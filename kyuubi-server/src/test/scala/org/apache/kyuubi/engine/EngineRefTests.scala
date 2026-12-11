@@ -310,7 +310,10 @@ trait EngineRefTests extends KyuubiFunSuite {
     conf.set(KyuubiConf.ENGINE_SHARE_LEVEL, USER.toString)
     conf.set(KyuubiConf.ENGINE_TYPE, SPARK_SQL.toString)
     conf.set(KyuubiConf.FRONTEND_THRIFT_BINARY_BIND_PORT, 0)
-    conf.set(KyuubiConf.ENGINE_INIT_TIMEOUT, 3000L)
+    // Must be far below the time a real engine needs to register (spark-submit + SparkContext
+    // take several seconds), otherwise the engine may come up in time and the test races.
+    val initTimeout = 1000L
+    conf.set(KyuubiConf.ENGINE_INIT_TIMEOUT, initTimeout)
     conf.set(HighAvailabilityConf.HA_NAMESPACE, "engine_test2")
     conf.set(HighAvailabilityConf.HA_ADDRESSES, getConnectString())
     conf.set(KyuubiConf.GROUP_PROVIDER, "hadoop")
@@ -341,8 +344,8 @@ trait EngineRefTests extends KyuubiFunSuite {
 
       eventually(timeout(20.seconds), interval(200.milliseconds)) {
         assert(times.forall(_ > start))
-        // ENGINE_INIT_TIMEOUT is 3000ms
-        assert(times.max - times.min > 2800)
+        // the requests are served one by one, each waiting for the engine init timeout
+        assert(times.max - times.min > initTimeout - 200)
       }
 
       // we should only submit two engines, the last request should timeout and fail
