@@ -37,7 +37,17 @@ class SparkGrpcBackendService(name: String, spark: SparkSession)
 
   def this(spark: SparkSession) = this(classOf[SparkGrpcBackendService].getSimpleName, spark)
 
-  override val sessionManager: SessionManager = new SparkSQLSessionManager(spark)
+  /**
+   * Spark Connect sessions are not Kyuubi sessions, so the session based idle and fail-fast
+   * checks of the engine would see no client at all. Report the Spark Connect sessions instead.
+   */
+  private val connectActivity = new SparkConnectActivity(new SparkConnectSessions())
+
+  override val sessionManager: SessionManager = new SparkSQLSessionManager(spark) {
+    override def getActiveUserSessionCount: Int = connectActivity.activeUserSessionCount
+
+    override def latestLogoutTime: Long = connectActivity.latestActivity(super.latestLogoutTime)
+  }
 
   def sparkSession: SparkSession = spark
 }
