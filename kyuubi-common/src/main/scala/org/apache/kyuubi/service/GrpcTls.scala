@@ -44,13 +44,14 @@ object GrpcTls extends Logging {
             !Set("NONE", "NOSASL").contains(m.toUpperCase))) {
           warn(s"${AUTHENTICATION_METHOD.key} is enabled for the gRPC frontend but TLS is not " +
             s"configured, credentials are sent in clear text. Set " +
-            s"${FRONTEND_GRPC_SSL_CERT_CHAIN_PATH.key} and ${FRONTEND_GRPC_SSL_PRIVATE_KEY_PATH.key}.")
+            s"${FRONTEND_GRPC_SSL_CERT_CHAIN_PATH.key} and " +
+            s"${FRONTEND_GRPC_SSL_PRIVATE_KEY_PATH.key}.")
         }
         None
       case _ =>
         throw new IllegalArgumentException(
-          s"${FRONTEND_GRPC_SSL_CERT_CHAIN_PATH.key} and ${FRONTEND_GRPC_SSL_PRIVATE_KEY_PATH.key} " +
-            "must be set together")
+          s"${FRONTEND_GRPC_SSL_CERT_CHAIN_PATH.key} and " +
+            s"${FRONTEND_GRPC_SSL_PRIVATE_KEY_PATH.key} must be set together")
     }
   }
 }
