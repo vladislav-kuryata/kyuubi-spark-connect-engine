@@ -17,71 +17,45 @@
 
 package org.apache.kyuubi.engine.spark
 
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
-import scala.util.control.NonFatal
-
-import org.apache.kyuubi.Logging
-import org.apache.kyuubi.util.reflect.{DynFields, ReflectUtils}
-
-/**
- * Reads the sessions that the Spark Connect service of the driver keeps. Spark Connect sessions
- * are never opened in the Kyuubi session manager of the engine, so this is the only place
- * that tells whether a client is around.
- *
- * The Connect classes are reached by reflection, as they are not on the compile classpath of
- * every Spark profile, and any `io.grpc` type of them is relocated by the Spark distribution
- * differently from the one of this module.
- */
-class SparkConnectSessions(
-    serviceClass: String = SparkConnectSessions.CONNECT_SERVICE_CLASS) extends Logging {
-
-  private val warned = new AtomicBoolean(false)
-
-  /** The number of live Spark Connect sessions, or None if they can not be read. */
-  def activeSessionCount(): Option[Int] = {
-    try {
-      val service =
-        DynFields.builder().impl(serviceClass, "MODULE$").buildChecked[AnyRef]().get(null)
-      val manager = ReflectUtils.invokeAs[AnyRef](service, "sessionManager")
-      Some(ReflectUtils.invokeAs[Iterable[AnyRef]](manager, "listActiveSessions").size)
-    } catch {
-      case NonFatal(e) =>
-        if (warned.compareAndSet(false, true)) {
-          warn("Failed to read the Spark Connect sessions, the engine will not idle out", e)
-        }
-        None
-    }
-  }
-}
-
-object SparkConnectSessions {
-  val CONNECT_SERVICE_CLASS = "org.apache.spark.sql.connect.service.SparkConnectService$"
-}
+import org.apache.spark.scheduler.{SparkListener, SparkListenerJobEnd, SparkListenerJobStart}
 
 /**
  * Feeds the idle and fail-fast checks of the engine, which are written for Kyuubi sessions, with
- * the Spark Connect sessions. An engine with a Connect session is alive; once the last one is
- * gone the idle timeout counts from the last time one was seen. If the sessions can not be
- * read the engine is considered alive, since terminating a busy engine is the worse failure.
+ * the work that Spark Connect clients do. Spark Connect sessions are never opened in the Kyuubi
+ * session manager of the engine, so those checks would see no client at all and stop an engine
+ * that is in use.
+ *
+ * The work is told by the jobs of the Spark context, which every Spark version runs the same
+ * way. The Spark Connect service has no session list before Spark 4.0 and its running
+ * executions can only be polled, which misses a query that starts and ends between two checks.
+ * A client that only runs statements without a job, or holds a session without running anything,
+ * does not keep the engine alive for longer than the idle timeout.
  */
-class SparkConnectActivity(
-    sessions: SparkConnectSessions,
-    clock: () => Long = () => System.currentTimeMillis()) {
+class SparkConnectActivity(clock: () => Long = () => System.currentTimeMillis())
+  extends SparkListener {
 
-  @volatile private var lastSeenActive: Long = clock()
+  private val runningJobs = new AtomicInteger(0)
 
-  /** One while a client has a session, so that the checks of the engine see a client. */
-  def activeUserSessionCount: Int = sessions.activeSessionCount() match {
-    case Some(0) => 0
-    case _ => 1
+  @volatile private var lastJobEvent: Long = clock()
+
+  override def onJobStart(jobStart: SparkListenerJobStart): Unit = {
+    runningJobs.incrementAndGet()
+    lastJobEvent = clock()
   }
 
-  /** The latest time a client was around, given the one of the Kyuubi sessions. */
+  override def onJobEnd(jobEnd: SparkListenerJobEnd): Unit = {
+    runningJobs.updateAndGet(running => math.max(0, running - 1))
+    lastJobEvent = clock()
+  }
+
+  /** One while a job runs, so that the checks of the engine see a client. */
+  def activeUserSessionCount: Int = if (runningJobs.get() > 0) 1 else 0
+
+  /** The latest time of a job, given the latest logout of a Kyuubi session. */
   def latestActivity(latestKyuubiLogout: Long): Long = {
-    if (activeUserSessionCount > 0) {
-      lastSeenActive = clock()
-    }
-    math.max(latestKyuubiLogout, lastSeenActive)
+    val latestJobActivity = if (activeUserSessionCount > 0) clock() else lastJobEvent
+    math.max(latestKyuubiLogout, latestJobActivity)
   }
 }

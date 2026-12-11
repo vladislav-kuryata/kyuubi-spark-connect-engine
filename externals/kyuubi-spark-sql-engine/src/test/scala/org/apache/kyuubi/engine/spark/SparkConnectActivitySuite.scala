@@ -17,60 +17,65 @@
 
 package org.apache.kyuubi.engine.spark
 
+import org.apache.spark.scheduler.{JobSucceeded, SparkListenerJobEnd, SparkListenerJobStart}
+
 import org.apache.kyuubi.KyuubiFunSuite
-
-/** Stands in for the Spark Connect service, which has the same shape as the real one. */
-object FakeConnectService {
-  @volatile var sessionCount = 0
-  def sessionManager: FakeSessionManager = new FakeSessionManager(sessionCount)
-}
-
-class FakeSessionManager(count: Int) {
-  def listActiveSessions: Seq[AnyRef] = Seq.fill(count)(new Object)
-}
 
 class SparkConnectActivitySuite extends KyuubiFunSuite {
 
-  private val fakeService = FakeConnectService.getClass.getName
+  private var now = 1000L
+  private def newActivity(): SparkConnectActivity = new SparkConnectActivity(() => now)
+  private def start(id: Int) = SparkListenerJobStart(id, now, Seq.empty)
+  private def end(id: Int) = SparkListenerJobEnd(id, now, JobSucceeded)
 
-  test("the sessions are read from the Connect service") {
-    val sessions = new SparkConnectSessions(fakeService)
-    FakeConnectService.sessionCount = 0
-    assert(sessions.activeSessionCount() === Some(0))
-    FakeConnectService.sessionCount = 3
-    assert(sessions.activeSessionCount() === Some(3))
+  test("an engine that has not run a job has no client") {
+    now = 1000L
+    val activity = newActivity()
+    assert(activity.activeUserSessionCount === 0)
+    assert(activity.latestActivity(0L) === 1000L)
   }
 
-  test("sessions that can not be read are None") {
-    assert(new SparkConnectSessions("no.such.Service$").activeSessionCount().isEmpty)
-  }
-
-  test("an engine with a Connect session is a client, an unreadable one is kept alive") {
-    FakeConnectService.sessionCount = 2
-    assert(new SparkConnectActivity(new SparkConnectSessions(fakeService))
-      .activeUserSessionCount === 1)
-    FakeConnectService.sessionCount = 0
-    assert(new SparkConnectActivity(new SparkConnectSessions(fakeService))
-      .activeUserSessionCount === 0)
-    assert(new SparkConnectActivity(new SparkConnectSessions("no.such.Service$"))
-      .activeUserSessionCount === 1)
-  }
-
-  test("the idle time counts from the last time a Connect session was seen") {
-    var now = 1000L
-    FakeConnectService.sessionCount = 1
-    val activity =
-      new SparkConnectActivity(new SparkConnectSessions(fakeService), () => now)
-    // while a session exists, the latest activity follows the clock
+  test("an engine with a running job is a client and keeps its latest activity current") {
+    now = 1000L
+    val activity = newActivity()
+    activity.onJobStart(start(1))
+    activity.onJobStart(start(2))
     now = 5000L
+    assert(activity.activeUserSessionCount === 1)
     assert(activity.latestActivity(0L) === 5000L)
-    now = 9000L
-    assert(activity.latestActivity(0L) === 9000L)
-    // the session goes away: the idle time starts from the last time it was seen
-    FakeConnectService.sessionCount = 0
+    activity.onJobEnd(end(1))
+    assert(activity.activeUserSessionCount === 1)
+    activity.onJobEnd(end(2))
+    assert(activity.activeUserSessionCount === 0)
+  }
+
+  test("the idle time counts from the end of the last job") {
+    now = 1000L
+    val activity = newActivity()
+    activity.onJobStart(start(1))
+    now = 2000L
+    activity.onJobEnd(end(1))
+    now = 60000L
+    assert(activity.latestActivity(0L) === 2000L)
+  }
+
+  test("the later of a job and a Kyuubi logout counts") {
+    now = 1000L
+    val activity = newActivity()
+    activity.onJobStart(start(1))
+    activity.onJobEnd(end(1))
+    assert(activity.latestActivity(9000L) === 9000L)
     now = 20000L
-    assert(activity.latestActivity(0L) === 9000L)
-    // the closing of a Kyuubi session can be later
-    assert(activity.latestActivity(12000L) === 12000L)
+    activity.onJobStart(start(2))
+    activity.onJobEnd(end(2))
+    assert(activity.latestActivity(9000L) === 20000L)
+  }
+
+  test("an end without a start does not make the count negative") {
+    now = 1000L
+    val activity = newActivity()
+    activity.onJobEnd(end(1))
+    activity.onJobStart(start(2))
+    assert(activity.activeUserSessionCount === 1)
   }
 }
