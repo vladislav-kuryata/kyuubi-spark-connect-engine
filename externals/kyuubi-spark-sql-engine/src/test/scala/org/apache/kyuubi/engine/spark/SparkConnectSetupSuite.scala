@@ -67,4 +67,28 @@ class SparkConnectSetupSuite extends KyuubiFunSuite {
     val e = intercept[KyuubiException](boundEndpoint("no.such.Service$"))
     assert(e.getMessage.contains(CONNECT_PLUGIN_CLASS))
   }
+
+  test("a Spark without the token interceptor starts without a token") {
+    val missing = "org.apache.kyuubi.NoSuchInterceptor"
+    SparkConnectSetup.checkAuthenticateToken(new SparkConf(false), Map.empty, missing)
+    // a Spark that checks the token still refuses to start without one
+    intercept[KyuubiException] {
+      SparkConnectSetup.checkAuthenticateToken(
+        new SparkConf(false),
+        Map.empty,
+        classOf[SparkConnectSetupSuite].getName)
+    }
+    SparkConnectSetup.checkAuthenticateToken(
+      new SparkConf(false).set(SparkConnectSetup.AUTHENTICATE_TOKEN_KEY, "t"),
+      Map.empty,
+      classOf[SparkConnectSetupSuite].getName)
+  }
+
+  test("a missing Spark Connect jar is reported before the engine starts") {
+    SparkConnectSetup.requireConnectAvailable(classOf[SparkConnectSetupSuite].getName)
+    val e = intercept[KyuubiException] {
+      SparkConnectSetup.requireConnectAvailable("org.apache.kyuubi.NoSuchPlugin")
+    }
+    assert(e.getMessage.contains("spark-connect"))
+  }
 }

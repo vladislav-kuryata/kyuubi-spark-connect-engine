@@ -269,11 +269,8 @@ object SparkGrpcEngine extends Logging {
   }
 
   def main(args: Array[String]): Unit = {
-    if (KyuubiSparkUtil.SPARK_ENGINE_RUNTIME_VERSION < "4.0") {
-      throw new IllegalStateException(s"SparkGrocEngine requires Spark 4.0, " +
-        s"but ${KyuubiSparkUtil.SPARK_ENGINE_RUNTIME_VERSION} is detected")
-    }
-    SparkConnectSetup.requireAuthenticateToken(_sparkConf)
+    SparkConnectSetup.requireConnectAvailable()
+    SparkConnectSetup.checkAuthenticateToken(_sparkConf)
     var spark: SparkSession = null
     try {
       spark = createSpark()
