@@ -33,6 +33,9 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
 
   // Must be a val: the manager is registered as a service of this session manager, and the
   // operations of all sessions have to live in that single instance.
+  /** The secret the tokens that protect the engines are derived from. */
+  private[kyuubi] lazy val engineTokenSecret: String = GrpcEngineToken.secret(getConf)
+
   override val operationManager: KyuubiGrpcOperationManager = new KyuubiGrpcOperationManager
 
   private val handleToSession = new ConcurrentHashMap[GrpcSessionHandle, KyuubiGrpcSession]

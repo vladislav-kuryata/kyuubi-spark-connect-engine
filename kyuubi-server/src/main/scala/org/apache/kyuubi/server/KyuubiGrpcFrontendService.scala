@@ -24,6 +24,7 @@ import org.apache.kyuubi.config.KyuubiConf.ENGINE_SHARE_LEVEL
 import org.apache.kyuubi.engine.ShareLevel
 import org.apache.kyuubi.engine.ShareLevel.ShareLevel
 import org.apache.kyuubi.service.{AbstractGrpcFrontendService, Serverable, Service}
+import org.apache.kyuubi.session.GrpcEngineToken
 
 class KyuubiGrpcFrontendService(override val serverable: Serverable)
   extends AbstractGrpcFrontendService("KyuubiGrpcFrontend") {
@@ -34,6 +35,7 @@ class KyuubiGrpcFrontendService(override val serverable: Serverable)
 
   override def initialize(conf: KyuubiConf): Unit = {
     KyuubiGrpcFrontendService.validateShareLevel(conf)
+    KyuubiGrpcFrontendService.validateEngineSecret(conf)
     grpcBackendService.initialize(conf)
     super.initialize(conf)
   }
@@ -62,6 +64,12 @@ object KyuubiGrpcFrontendService {
    * hand one Spark session state to several users, which Spark Connect cannot isolate.
    */
   val SUPPORTED_SHARE_LEVELS: Set[ShareLevel] = Set(ShareLevel.CONNECTION, ShareLevel.USER)
+
+  /**
+   * The engines are protected with a token derived from the secret shared by the servers, so a
+   * server without that secret could neither launch nor reach any engine.
+   */
+  def validateEngineSecret(conf: KyuubiConf): Unit = GrpcEngineToken.secret(conf)
 
   /** Fail fast at startup instead of launching engines that would be shared across users. */
   def validateShareLevel(conf: KyuubiConf): Unit = {

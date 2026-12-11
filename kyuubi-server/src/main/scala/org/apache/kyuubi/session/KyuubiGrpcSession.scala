@@ -28,7 +28,6 @@ import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
 import org.apache.kyuubi.ha.client.ServiceNodeInfo
 import org.apache.kyuubi.operation.{Operation, OperationHandle}
 import org.apache.kyuubi.operation.log.OperationLog
-import org.apache.kyuubi.service.authentication.InternalSecurityAccessor
 import org.apache.kyuubi.session.SessionType.SessionType
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
 
@@ -91,6 +90,13 @@ class KyuubiGrpcSession(
       var openEngineSessionConf =
         optimizedConf ++ Map(KYUUBI_SESSION_HANDLE_KEY -> handle.sessionId)
 
+      // The conf of the session was applied above, so this one can not be overridden by it
+      val engineToken = GrpcEngineToken.derive(
+        sessionManager.engineTokenSecret,
+        user,
+        engine.engineSpace)
+      GrpcEngineToken.applyTo(sessionConf, engineToken)
+
       val (host, port) = engine.getOrCreate(discoveryClient, extraEngineLog)
 
       def deregisterEngine(): Unit =
@@ -102,13 +108,8 @@ class KyuubiGrpcSession(
         }
 
       try {
-        val passwd =
-          if (sessionManager.getConf.get(ENGINE_SECURITY_ENABLED)) {
-            InternalSecurityAccessor.get().issueToken()
-          } else {
-            Option(password).filter(_.nonEmpty).getOrElse("anonymous")
-          }
-        _client = KyuubiGrpcClient.createClient(user, passwd, host, port, openEngineSessionConf)
+        _client =
+          KyuubiGrpcClient.createClient(user, engineToken, host, port, openEngineSessionConf)
         _engineSessionHandle = new GrpcSessionHandle(_client.userId, _client.sessionId)
         logSessionInfo(s"Connected to engine [$host:$port] with ${_engineSessionHandle}]")
       } catch {
