@@ -31,7 +31,9 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
 
   override protected def isServer: Boolean = true
 
-  override def operationManager: KyuubiGrpcOperationManager = new KyuubiGrpcOperationManager
+  // Must be a val: the manager is registered as a service of this session manager, and the
+  // operations of all sessions have to live in that single instance.
+  override val operationManager: KyuubiGrpcOperationManager = new KyuubiGrpcOperationManager
 
   private val handleToSession = new ConcurrentHashMap[GrpcSessionHandle, KyuubiGrpcSession]
 

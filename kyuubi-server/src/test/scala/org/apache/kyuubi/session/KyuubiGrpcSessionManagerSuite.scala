@@ -58,6 +58,11 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     }
   }
 
+  test("all sessions share the single operation manager registered as a service") {
+    val manager = new KyuubiGrpcSessionManager
+    assert(manager.operationManager eq manager.operationManager)
+  }
+
   test("concurrent first requests of the same session open exactly one session") {
     val manager = new SlowOpeningSessionManager(openMillis = 300)
     val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
