@@ -51,4 +51,20 @@ class GrpcEngineTokenSuite extends KyuubiFunSuite {
     conf.set(KyuubiConf.INTERNAL_SECURITY_SECRET_PROVIDER_SIMPLE_SECRET.key, "x")
     assert(GrpcEngineToken.secret(conf) === "x")
   }
+
+  test("an engine on a Spark that does not check the token is warned about") {
+    Seq("3.5.10", "3.4.1").foreach { version =>
+      val warnings = GrpcEngineToken.warningsFor(Some(version))
+      assert(warnings.size === 1)
+      assert(warnings.head.contains(version))
+    }
+    Seq("4.0.0", "4.0.5", "4.1.4", "5.0.0-SNAPSHOT").foreach { version =>
+      assert(GrpcEngineToken.warningsFor(Some(version)).isEmpty)
+    }
+  }
+
+  test("an unknown Spark version is not warned about") {
+    assert(GrpcEngineToken.warningsFor(None).isEmpty)
+    assert(GrpcEngineToken.warningsFor(Some("not-a-version")).isEmpty)
+  }
 }

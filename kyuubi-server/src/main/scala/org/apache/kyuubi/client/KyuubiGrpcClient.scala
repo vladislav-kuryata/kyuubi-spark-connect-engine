@@ -48,6 +48,16 @@ class KyuubiGrpcClient(
   // a new client will create a new session ID.
   private[kyuubi] val sessionId: String =
     configuration.sessionId.getOrElse(UUID.randomUUID.toString)
+
+  /** The version of the Spark the engine runs on. */
+  def sparkVersion(): String = {
+    val request = proto.AnalyzePlanRequest.newBuilder()
+      .setSessionId(sessionId)
+      .setUserContext(userContext)
+      .setSparkVersion(proto.AnalyzePlanRequest.SparkVersion.newBuilder())
+      .build()
+    bstub.analyzePlan(request).getSparkVersion.getVersion
+  }
 }
 
 object KyuubiGrpcClient {

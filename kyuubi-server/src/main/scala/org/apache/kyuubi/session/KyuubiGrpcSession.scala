@@ -17,6 +17,8 @@
 
 package org.apache.kyuubi.session
 
+import scala.util.control.NonFatal
+
 import org.apache.kyuubi.KyuubiSQLException
 import org.apache.kyuubi.client.KyuubiGrpcClient
 import org.apache.kyuubi.config.KyuubiConf
@@ -70,6 +72,11 @@ class KyuubiGrpcSession(
 
   @volatile private var _engineSessionHandle: GrpcSessionHandle = _
 
+  @volatile private var _engineWarnings: Seq[String] = Nil
+
+  /** What the client has to be told about the engine, as it is not told by the engine itself. */
+  def engineWarnings: Seq[String] = _engineWarnings
+
   @volatile private var openSessionError: Option[Throwable] = None
 
   override def open(): Unit = {
@@ -111,6 +118,8 @@ class KyuubiGrpcSession(
         _client =
           KyuubiGrpcClient.createClient(user, engineToken, host, port, openEngineSessionConf)
         _engineSessionHandle = new GrpcSessionHandle(_client.userId, _client.sessionId)
+        _engineWarnings = GrpcEngineToken.warningsFor(engineSparkVersion())
+        _engineWarnings.foreach(w => warn(s"Engine [$host:$port] of $user: $w"))
         logSessionInfo(s"Connected to engine [$host:$port] with ${_engineSessionHandle}]")
       } catch {
         case e: Throwable =>
@@ -122,6 +131,19 @@ class KyuubiGrpcSession(
           deregisterEngine()
           throw e
       }
+    }
+  }
+
+  private def engineSparkVersion(): Option[String] = {
+    try {
+      Some(_client.sparkVersion())
+    } catch {
+      case NonFatal(e) =>
+        warn(
+          s"Failed to get the Spark version of the engine of $user, " +
+            "its Spark Connect authentication is unknown",
+          e)
+        None
     }
   }
 

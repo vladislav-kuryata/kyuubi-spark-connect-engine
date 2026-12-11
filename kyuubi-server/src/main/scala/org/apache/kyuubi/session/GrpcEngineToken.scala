@@ -22,8 +22,11 @@ import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
+import scala.util.Try
+
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.service.authentication.EngineSecuritySecretProvider
+import org.apache.kyuubi.util.SemanticVersion
 
 /**
  * The token that protects the Spark Connect port of an engine. Spark Connect checks one fixed
@@ -52,6 +55,24 @@ object GrpcEngineToken {
    * session was applied, which is what keeps a session from choosing the token of its engine.
    */
   def applyTo(engineConf: KyuubiConf, token: String): KyuubiConf = engineConf.set(TOKEN_KEY, token)
+
+  // Spark Connect checks the token of a call since Spark 4.0, before that it ignores it
+  final private val FIRST_SPARK_WITH_TOKEN_CHECK = "4.0"
+
+  /**
+   * What a client is told about an engine that does not check its token: its port accepts
+   * whoever reaches it, which is not only Kyuubi. The version is all the server can learn
+   * about the engine, it can not tell what the Spark of the engine does with the token.
+   */
+  def warningsFor(sparkVersion: Option[String]): Seq[String] = {
+    sparkVersion.flatMap(v => Try(SemanticVersion(v)).toOption.map(v -> _)) match {
+      case Some((version, parsed)) if parsed < FIRST_SPARK_WITH_TOKEN_CHECK =>
+        Seq(s"Spark $version of this engine can not authenticate Spark Connect calls: the engine " +
+          "serves anyone who can reach its port, not only Kyuubi. Use Spark " +
+          s"$FIRST_SPARK_WITH_TOKEN_CHECK or later, or restrict access to the engine hosts.")
+      case _ => Nil
+    }
+  }
 
   /** The secret the tokens are derived from, failing when none is configured. */
   def secret(conf: KyuubiConf): String = EngineSecuritySecretProvider.create(conf).getSecret()
