@@ -28,7 +28,7 @@ and proxies the calls to it. This is experimental.
 - The engine share level is `USER` or `CONNECTION`, the others are rejected at startup.
 - The `spark-connect` jar matching the Spark distribution is on the classpath of the engine. Spark 4.0 and later
   ship it, for Spark 3.5 add `spark-connect_<scala version>-<spark version>.jar` to `$SPARK_HOME/jars`.
-- A secret shared by the Kyuubi servers, see [Engine token](#engine-token).
+- An authenticated ZooKeeper for the high availability, see [Engine token](#engine-token).
 
 ## Server configuration
 
@@ -44,9 +44,8 @@ kyuubi.frontend.grpc.ssl.private.key.path=/path/to/key.pem
 # Passwords are checked with the authentication provider, e.g. LDAP, JDBC or CUSTOM
 kyuubi.authentication=LDAP
 
-# Secret the engine tokens are derived from
-kyuubi.internal.security.secret.provider=simple
-kyuubi.internal.security.secret.provider.simple.secret=<a long random value>
+# Identity of the servers in ZooKeeper, which keeps the tokens of the engines
+kyuubi.ha.zookeeper.auth.type=KERBEROS
 ```
 
 ## Connecting
@@ -69,14 +68,26 @@ logs a warning that the credentials travel in clear text.
 
 ## Engine token
 
-Every engine listens for Spark Connect on its own port. The server launches it with a token,
+Every engine listens for Spark Connect on its own port. The server launches it with a random token,
 `spark.connect.authenticate.token`, and presents it on each call it proxies, so the engine can not be
-used by going around the server. The token is derived from the secret above, the user and the engine space,
-hence every Kyuubi server of a high availability setup computes the same one, and it is neither stored nor published.
-A session can not set it. The credentials the client gave to Kyuubi are not passed on to the engine.
+used by going around the server. A session can not set it. The credentials the client gave to Kyuubi are not
+passed on to the engine.
 
-The server does not start without the secret. The default secret provider reads it from ZooKeeper,
-`simple` takes it from the configuration as above.
+A token is generated for every launch of an engine and kept in a ZooKeeper node next to the
+engine space, `<namespace>_token/<user>/<subdomain>` instead of `<namespace>/<user>/<subdomain>`.
+The Kyuubi servers of a high availability setup read it there when they did not launch the engine. The node
+is readable and writable only by the ZooKeeper identity the servers authenticated with, while the nodes of the
+discovery are readable by anyone. Hence:
+
+- The server does not start unless `kyuubi.ha.zookeeper.auth.type` is `KERBEROS` or `DIGEST`
+  (with `kyuubi.ha.zookeeper.auth.digest`) and the discovery is ZooKeeper, not Etcd.
+- The engines must not run as that identity, otherwise they can read the tokens of the other engines.
+  With `KERBEROS`, give the engines their own principal with `kyuubi.ha.zookeeper.engine.auth.principal` and
+  `kyuubi.ha.zookeeper.engine.auth.keytab`, which fall back to the ones of the servers when not set.
+  With `DIGEST` the server does not pass its credentials to the engines.
+  Do not put them in a `kyuubi-defaults.conf` that is readable by the engines either.
+- The node of an engine of the `CONNECTION` level is removed with the connection. The one of a `USER` engine
+  is replaced the next time the engine is launched, so there is one node per user.
 
 ## Spark versions
 

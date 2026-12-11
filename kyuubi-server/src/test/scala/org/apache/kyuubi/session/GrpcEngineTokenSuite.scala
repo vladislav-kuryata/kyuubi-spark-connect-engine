@@ -17,39 +17,97 @@
 
 package org.apache.kyuubi.session
 
-import org.apache.kyuubi.KyuubiFunSuite
+import org.apache.kyuubi.{KyuubiException, KyuubiFunSuite}
 import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_CLIENT_CLASS, HA_ZK_AUTH_DIGEST, HA_ZK_AUTH_TYPE}
+import org.apache.kyuubi.ha.client.AuthTypes
+import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
+import org.apache.kyuubi.shaded.zookeeper.KeeperException
+import org.apache.kyuubi.zookeeper.EmbeddedZookeeper
+import org.apache.kyuubi.zookeeper.ZookeeperConf.ZK_CLIENT_PORT
 
 class GrpcEngineTokenSuite extends KyuubiFunSuite {
 
-  test("the token is the same for the same secret, user and engine space") {
-    assert(GrpcEngineToken.derive("s", "alice", "/space/a") ===
-      GrpcEngineToken.derive("s", "alice", "/space/a"))
+  private var zookeeper: EmbeddedZookeeper = _
+
+  override def beforeAll(): Unit = {
+    zookeeper = new EmbeddedZookeeper()
+    zookeeper.initialize(KyuubiConf().set(ZK_CLIENT_PORT, 0))
+    zookeeper.start()
+    super.beforeAll()
   }
 
-  test("the token differs by secret, user and engine space") {
-    val token = GrpcEngineToken.derive("s", "alice", "/space/a")
-    assert(token !== GrpcEngineToken.derive("other", "alice", "/space/a"))
-    assert(token !== GrpcEngineToken.derive("s", "bob", "/space/a"))
-    assert(token !== GrpcEngineToken.derive("s", "alice", "/space/b"))
+  override def afterAll(): Unit = {
+    zookeeper.stop()
+    super.afterAll()
   }
 
-  test("the user and the engine space can not be shifted into each other") {
-    assert(GrpcEngineToken.derive("s", "ab", "c") !== GrpcEngineToken.derive("s", "a", "bc"))
+  private def serverConf: KyuubiConf = KyuubiConf(false)
+    .set(HA_ADDRESSES, zookeeper.getConnectString)
+    .set(HA_ZK_AUTH_TYPE, AuthTypes.DIGEST.toString)
+    .set(HA_ZK_AUTH_DIGEST, "server:secret")
+
+  test("every token is random") {
+    val tokens = (1 to 100).map(_ => GrpcEngineToken.generate()).toSet
+    assert(tokens.size === 100)
+    // 32 bytes, URL-safe Base64 without padding
+    tokens.foreach(token => assert(token.matches("[A-Za-z0-9_-]{43}")))
   }
 
-  test("a session can not choose the token of its engine") {
-    val engineConf = KyuubiConf(false).set(GrpcEngineToken.TOKEN_KEY, "chosen-by-the-user")
-    GrpcEngineToken.applyTo(engineConf, "derived")
-    assert(engineConf.getOption(GrpcEngineToken.TOKEN_KEY).contains("derived"))
+  test("the token of an engine is kept next to its engine space, not in it") {
+    assert(GrpcEngineToken.tokenPath("/kyuubi_1.14.0_USER_SPARK_SQL/alice/default") ===
+      "/kyuubi_1.14.0_USER_SPARK_SQL_token/alice/default")
+    intercept[IllegalArgumentException](GrpcEngineToken.tokenPath("/"))
   }
 
-  test("a missing secret is reported") {
-    val conf = KyuubiConf(false)
-      .set(KyuubiConf.INTERNAL_SECURITY_SECRET_PROVIDER.key, "simple")
-    intercept[IllegalArgumentException](GrpcEngineToken.secret(conf))
-    conf.set(KyuubiConf.INTERNAL_SECURITY_SECRET_PROVIDER_SIMPLE_SECRET.key, "x")
-    assert(GrpcEngineToken.secret(conf) === "x")
+  test("a session can not choose the token of its engine or get the credentials of the servers") {
+    val engineConf = serverConf.set(GrpcEngineToken.TOKEN_KEY, "chosen-by-the-user")
+    GrpcEngineToken.applyTo(engineConf, "generated")
+    assert(engineConf.getOption(GrpcEngineToken.TOKEN_KEY).contains("generated"))
+    assert(engineConf.get(HA_ZK_AUTH_DIGEST).isEmpty)
+  }
+
+  test("a token is published, read by the servers and removed") {
+    val space = "/kyuubi_test_USER_SPARK_SQL/alice/default"
+    withDiscoveryClient(serverConf) { discoveryClient =>
+      intercept[KyuubiException](GrpcEngineToken.read(discoveryClient, space))
+      GrpcEngineToken.publish(discoveryClient, space, "first")
+      assert(GrpcEngineToken.read(discoveryClient, space) === "first")
+      // a launch replaces the token of the engine that was there
+      GrpcEngineToken.publish(discoveryClient, space, "second")
+      assert(GrpcEngineToken.read(discoveryClient, space) === "second")
+      GrpcEngineToken.remove(discoveryClient, space)
+      intercept[KyuubiException](GrpcEngineToken.read(discoveryClient, space))
+      // nothing to remove is not an error
+      GrpcEngineToken.remove(discoveryClient, space)
+    }
+  }
+
+  test("an engine does not read its token without the credentials of the servers") {
+    val space = "/kyuubi_test_USER_SPARK_SQL/bob/default"
+    withDiscoveryClient(serverConf) { discoveryClient =>
+      GrpcEngineToken.publish(discoveryClient, space, "token-of-bob")
+    }
+    // the conf an engine is launched with, see applyTo
+    val engineConf = GrpcEngineToken.applyTo(serverConf, "x")
+      .set(HA_ZK_AUTH_TYPE, AuthTypes.NONE.toString)
+    withDiscoveryClient(engineConf) { discoveryClient =>
+      intercept[KeeperException.NoAuthException](GrpcEngineToken.read(discoveryClient, space))
+    }
+  }
+
+  test("the token store needs an authenticated ZooKeeper") {
+    GrpcEngineToken.validateStore(serverConf)
+    intercept[IllegalArgumentException](
+      GrpcEngineToken.validateStore(serverConf.set(HA_ZK_AUTH_TYPE, AuthTypes.NONE.toString)))
+    intercept[IllegalArgumentException](
+      GrpcEngineToken.validateStore(serverConf.unset(HA_ZK_AUTH_DIGEST)))
+    intercept[IllegalArgumentException](
+      GrpcEngineToken.validateStore(serverConf.set(
+        HA_CLIENT_CLASS,
+        "org.apache.kyuubi.ha.client.etcd.EtcdDiscoveryClient")))
+    GrpcEngineToken.validateStore(serverConf
+      .set(HA_ZK_AUTH_TYPE, AuthTypes.KERBEROS.toString).unset(HA_ZK_AUTH_DIGEST))
   }
 
   test("an engine on a Spark that does not check the token is warned about") {

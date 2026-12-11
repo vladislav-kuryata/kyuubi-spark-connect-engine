@@ -24,7 +24,7 @@ import org.apache.kyuubi.client.KyuubiGrpcClient
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf._
 import org.apache.kyuubi.config.KyuubiReservedKeys._
-import org.apache.kyuubi.engine.EngineRef
+import org.apache.kyuubi.engine.{EngineRef, ShareLevel}
 import org.apache.kyuubi.events.KyuubiSessionEvent
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
 import org.apache.kyuubi.ha.client.ServiceNodeInfo
@@ -97,14 +97,20 @@ class KyuubiGrpcSession(
       var openEngineSessionConf =
         optimizedConf ++ Map(KYUUBI_SESSION_HANDLE_KEY -> handle.sessionId)
 
-      // The conf of the session was applied above, so this one can not be overridden by it
-      val engineToken = GrpcEngineToken.derive(
-        sessionManager.engineTokenSecret,
-        user,
-        engine.engineSpace)
-      GrpcEngineToken.applyTo(sessionConf, engineToken)
-
-      val (host, port) = engine.getOrCreate(discoveryClient, extraEngineLog)
+      // An engine is launched with a new token, which is kept for the servers that do not launch
+      // it. The conf of the session was applied before, so it can not override the token.
+      var launchedToken: Option[String] = None
+      val (host, port) = engine.getOrCreate(
+        discoveryClient,
+        extraEngineLog,
+        engineConf => {
+          val token = GrpcEngineToken.generate()
+          GrpcEngineToken.publish(discoveryClient, engine.engineSpace, token)
+          GrpcEngineToken.applyTo(engineConf, token)
+          launchedToken = Some(token)
+        })
+      val engineToken =
+        launchedToken.getOrElse(GrpcEngineToken.read(discoveryClient, engine.engineSpace))
 
       def deregisterEngine(): Unit =
         try {
@@ -197,7 +203,24 @@ class KyuubiGrpcSession(
         _client.channel.shutdownNow()
       }
     } finally {
-      if (engine != null) engine.close()
+      if (engine != null) {
+        engine.close()
+        removeEngineToken()
+      }
+    }
+  }
+
+  // The engine of a connection is gone with it. The token of any other engine is replaced when
+  // the next one is launched in its space, there is one node per user at most.
+  private def removeEngineToken(): Unit = {
+    if (ShareLevel.withName(sessionConf.get(ENGINE_SHARE_LEVEL)) == ShareLevel.CONNECTION) {
+      try {
+        withDiscoveryClient(sessionConf) { discoveryClient =>
+          GrpcEngineToken.remove(discoveryClient, engine.engineSpace)
+        }
+      } catch {
+        case NonFatal(e) => warn(s"Error on removing the token of ${engine.engineSpace}", e)
+      }
     }
   }
 }

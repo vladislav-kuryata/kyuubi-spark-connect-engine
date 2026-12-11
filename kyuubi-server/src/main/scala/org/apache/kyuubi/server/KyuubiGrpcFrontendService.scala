@@ -35,7 +35,7 @@ class KyuubiGrpcFrontendService(override val serverable: Serverable)
 
   override def initialize(conf: KyuubiConf): Unit = {
     KyuubiGrpcFrontendService.validateShareLevel(conf)
-    KyuubiGrpcFrontendService.validateEngineSecret(conf)
+    KyuubiGrpcFrontendService.validateEngineTokenStore(conf)
     grpcBackendService.initialize(conf)
     super.initialize(conf)
   }
@@ -65,11 +65,8 @@ object KyuubiGrpcFrontendService {
    */
   val SUPPORTED_SHARE_LEVELS: Set[ShareLevel] = Set(ShareLevel.CONNECTION, ShareLevel.USER)
 
-  /**
-   * The engines are protected with a token derived from the secret shared by the servers, so a
-   * server without that secret could neither launch nor reach any engine.
-   */
-  def validateEngineSecret(conf: KyuubiConf): Unit = GrpcEngineToken.secret(conf)
+  /** Fail fast at startup instead of launching engines whose tokens could not be kept safe. */
+  def validateEngineTokenStore(conf: KyuubiConf): Unit = GrpcEngineToken.validateStore(conf)
 
   /** Fail fast at startup instead of launching engines that would be shared across users. */
   def validateShareLevel(conf: KyuubiConf): Unit = {
